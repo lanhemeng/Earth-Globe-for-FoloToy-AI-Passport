@@ -1,6 +1,6 @@
 // M5Stack StopWatch: 現在時刻の昼夜を反映した地球儀。
 //   ドラッグ: 回転 (慣性つき) / 上部 2 ボタン同時押し: 初期位置に戻す
-//   3 秒長押し: メニュー (Wi-Fi 設定、夜表示のあり/なし) / タップ: 国名表示と輪郭 (選択中はタップで解除) / BtnA: 自動回転 ON/OFF
+//   1 秒長押し: メニュー (Wi-Fi 設定、夜表示のあり/なし) / タップ: 国名表示と輪郭 (選択中はタップで解除) / BtnA: 自動回転 ON/OFF
 //   BtnB を押しながら上下ドラッグ: 拡大縮小 (上で拡大)
 #include <M5Unified.h>
 #include <Preferences.h>
@@ -34,12 +34,12 @@ constexpr float kInertiaStopDegPerSec = 1.0f;
 constexpr uint32_t kStaticRedrawMs = 60 * 1000;
 constexpr uint32_t kFullResDelayMs = 150;
 constexpr uint32_t kNtpTimeoutMs = 20 * 1000;
-constexpr uint32_t kLongPressMs = 3000;
+constexpr uint32_t kLongPressMs = 1000;
 constexpr int kLongPressTolerancePx = 10;
 // タップとドラッグの境目。これ未満の移動はタップ扱い (M5Unified の flick 判定も揃える)。
 constexpr int kTapMovePx = 12;
 constexpr int kDragAxisDecidePx = kTapMovePx;  // この距離動いた時点で東西/南北の軸を決める
-constexpr uint16_t kTapMaxMs = 1000;          // これより長く押したらタップとみなさない
+constexpr uint16_t kTapMaxMs = 800;           // これより長く押したらタップとみなさない (長押しより短く)
 constexpr int kTapRadiusPx = 24;              // 海をタップしたとき、この範囲で最も近い国を選ぶ
 constexpr int kTapProbeStepPx = 3;
 constexpr float kMaxZoom = 8.0f;
