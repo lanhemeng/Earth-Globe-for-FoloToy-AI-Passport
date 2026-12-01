@@ -1,0 +1,5 @@
+.pio/
+.cache/
+data/earth.bin
+.claude/tmp/
+include/secrets.h
