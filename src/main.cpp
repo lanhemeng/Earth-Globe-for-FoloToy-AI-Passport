@@ -2,6 +2,7 @@
 //   ドラッグ: 回転 (慣性つき) / 上部 2 ボタン同時押し: 初期位置に戻す
 //   1 秒長押し: メニュー (Wi-Fi 設定、夜表示のあり/なし) / タップ: 国名表示と輪郭 (選択中はタップで解除) / BtnA: 自動回転 ON/OFF
 //   BtnB を押しながら上下ドラッグ: 拡大縮小 (上で拡大)
+//   メニューで天体 (地球, 月, 水星〜海王星) を切り替え。地球以外では国と日時の表示はしない
 #include <M5Unified.h>
 #include <Preferences.h>
 #include <WiFi.h>
@@ -14,6 +15,7 @@
 #include <lgfx/v1/panel/Panel_AMOLED.hpp>
 
 #include "earth_core.h"
+#include "planets.h"
 #include "texture_format.h"
 #include "ui_core.h"
 #include "wifi_setup.h"
@@ -76,12 +78,17 @@ uint16_t sun_u16;
 
 // 夜表示なしモード: 昼夜の重みを全部「昼」にして、地球全体を昼の画像で描く。NVS に保存する。
 bool show_night = true;
+// 表示中の天体。NVS に保存する。
+earth::Body current_body = earth::Body::Earth;
+inline bool isEarth() { return current_body == earth::Body::Earth; }
 constexpr const char* kSettingsNamespace = "earth";
 
 void loadSettings() {
   Preferences prefs;
   if (!prefs.begin(kSettingsNamespace, true)) return;  // 未保存なら既定値 (夜表示あり)
   show_night = prefs.getBool("night", true);
+  const uint8_t b = prefs.getUChar("body", 0);
+  current_body = b < earth::kBodyCount ? static_cast<earth::Body>(b) : earth::Body::Earth;
   prefs.end();
 }
 
@@ -89,6 +96,7 @@ void saveSettings() {
   Preferences prefs;
   prefs.begin(kSettingsNamespace, false);
   prefs.putBool("night", show_night);
+  prefs.putUChar("body", static_cast<uint8_t>(current_body));
   prefs.end();
 }
 
@@ -100,7 +108,7 @@ void initLuts() {
 }
 
 void updateSun() {
-  const earth::LatLon s = earth::subsolarPoint(static_cast<int64_t>(time(nullptr)));
+  const earth::LatLon s = earth::subsolarPointOn(current_body, static_cast<int64_t>(time(nullptr)));
   const float decl = static_cast<float>(s.lat_deg) * static_cast<float>(M_PI) / 180.0f;
   for (int i = 0; i < kLut; ++i) {
     const float lat = (0.5f - (i + 0.5f) / kLut) * static_cast<float>(M_PI);
@@ -179,7 +187,12 @@ inline uint16_t shadePixel(uint32_t g, uint16_t lon0) {
   const uint8_t w = weight_lut[wi];
   const uint32_t dw = day_tex.w, nw = night_tex.w;
   uint16_t c;
-  if (w == 255) {
+  if (!isEarth()) {
+    // 地球以外は夜景の画像がないので、昼の画像を 1/8 の明るさにして夜側にする。
+    const uint16_t d = day_tex.px[((v * day_tex.h) >> 16) * dw + ((u * dw) >> 16)];
+    const uint16_t n = (d >> 3) & 0x18E3;
+    c = w == 255 ? d : (w == 0 ? n : earth::blend565(d, n, w));
+  } else if (w == 255) {
     c = day_tex.px[((v * day_tex.h) >> 16) * dw + ((u * dw) >> 16)];
   } else if (w == 0) {
     c = night_tex.px[((v * night_tex.h) >> 16) * nw + ((u * nw) >> 16)];
@@ -385,6 +398,15 @@ void useDirectPanel() {
 }
 
 // ---- テクスチャ読み込み ----
+// 天体の画像
+const texfmt::BodyEntry* body_table = nullptr;  // 天体の目次 (flash をメモリマップ)
+uint16_t body_count = 0;
+const uint8_t* flash_base = nullptr;            // パーティション先頭に相当するアドレス
+const esp_partition_t* earth_part = nullptr;
+size_t earth_day_offset;
+uint16_t earth_day_w, earth_day_h;
+uint16_t* day_buf = nullptr;  // 昼の画像のバッファ。地球以外の天体の画像もここに展開する
+
 bool loadTextures() {
   const esp_partition_t* part = esp_partition_find_first(
       ESP_PARTITION_TYPE_DATA, static_cast<esp_partition_subtype_t>(texfmt::kPartitionSubtype),
@@ -392,13 +414,16 @@ bool loadTextures() {
   if (!part) return false;
   texfmt::Header h;
   if (esp_partition_read(part, 0, &h, sizeof(h)) != ESP_OK) return false;
-  if (!texfmt::isValid(h) || texfmt::totalSize(h) > part->size) return false;
+  if (!texfmt::isValid(h) || texfmt::bodyDataOffset(h) > part->size) return false;
 
   const size_t day_bytes = size_t(h.day_w) * h.day_h * 2;
   const size_t night_bytes = size_t(h.night_w) * h.night_h * 2;
   auto* day = static_cast<uint16_t*>(heap_caps_malloc(day_bytes, MALLOC_CAP_SPIRAM));
   auto* night = static_cast<uint16_t*>(heap_caps_malloc(night_bytes, MALLOC_CAP_SPIRAM));
-  if (!day || !night) return false;
+  if (!day || !night) {
+    Serial.printf("[earth] alloc failed free_psram=%u\n", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    return false;
+  }
   if (esp_partition_read(part, texfmt::dayOffset(h), day, day_bytes) != ESP_OK) return false;
   if (esp_partition_read(part, texfmt::nightOffset(h), night, night_bytes) != ESP_OK) return false;
 
@@ -408,8 +433,11 @@ bool loadTextures() {
   const size_t aligned = cstart & ~size_t(SPI_FLASH_MMU_PAGE_SIZE - 1);
   const void* mapped;
   spi_flash_mmap_handle_t handle;
-  if (esp_partition_mmap(part, aligned, texfmt::totalSize(h) - aligned, SPI_FLASH_MMAP_DATA,
-                         &mapped, &handle) != ESP_OK) {
+  const esp_err_t merr = esp_partition_mmap(part, aligned, part->size - aligned,
+                                            SPI_FLASH_MMAP_DATA, &mapped, &handle);
+  if (merr != ESP_OK) {
+    Serial.printf("[earth] mmap failed: %s size=%u\n", esp_err_to_name(merr),
+                  (unsigned)(part->size - aligned));
     return false;
   }
   cmap = static_cast<const uint8_t*>(mapped) + (cstart - aligned);
@@ -422,9 +450,46 @@ bool loadTextures() {
   tzmap_w = h.tzmap_w;
   tzmap_h = h.tzmap_h;
   tz_count = h.tz_count;
+  body_table = reinterpret_cast<const texfmt::BodyEntry*>(cmap + (texfmt::bodyTableOffset(h) - cstart));
+  body_count = h.body_count;
+  flash_base = cmap - cstart;  // パーティション先頭に相当するアドレス
+  earth_part = part;
+  earth_day_offset = texfmt::dayOffset(h);
+  earth_day_w = h.day_w;
+  earth_day_h = h.day_h;
+  day_buf = day;
 
   day_tex = {h.day_w, h.day_h, day};
   night_tex = {h.night_w, h.night_h, night};
+  return true;
+}
+
+// 天体を切り替える。昼の画像のバッファに、地球なら flash から読み直し、それ以外は JPEG を展開する。
+bool loadBodyTexture(earth::Body body) {
+  if (body == earth::Body::Earth) {
+    if (esp_partition_read(earth_part, earth_day_offset, day_buf,
+                           size_t(earth_day_w) * earth_day_h * 2) != ESP_OK) {
+      return false;
+    }
+    day_tex = {earth_day_w, earth_day_h, day_buf};
+    return true;
+  }
+  const int idx = static_cast<int>(body) - 1;
+  if (idx >= body_count) return false;
+  texfmt::BodyEntry e;
+  std::memcpy(&e, &body_table[idx], sizeof(e));
+  if (size_t(e.w) * e.h > size_t(earth_day_w) * earth_day_h ||
+      size_t(e.offset) + e.size > earth_part->size) {
+    return false;
+  }
+  LGFX_Sprite tmp;
+  tmp.setColorDepth(16);
+  tmp.setBuffer(day_buf, e.w, e.h, 16);
+  if (!tmp.drawJpg(flash_base + e.offset, e.size, 0, 0)) return false;
+  // M5GFX のスプライトはバイトスワップした RGB565 なので、ネイティブの並びに戻す。
+  const size_t n = size_t(e.w) * e.h;
+  for (size_t i = 0; i < n; ++i) day_buf[i] = __builtin_bswap16(day_buf[i]);
+  day_tex = {e.w, e.h, day_buf};
   return true;
 }
 
@@ -545,6 +610,11 @@ void selectTimezoneAt(int px, int py) {
   selected_fallback_offset = ui::nominalUtcOffsetHours(lon) * 3600;
 }
 
+// 初期表示: 赤道上で、地球は東京の経度、他の天体は経度 0 を正面にする。
+void resetView() {
+  view.setCenter(kHomeLat, isEarth() ? kHomeLon : 0.0f);
+}
+
 void rotateBy(float dlat, float dlon) {
   float lat = view.centerLat() + dlat;
   if (lat > 89.0f) lat = 89.0f;
@@ -554,24 +624,54 @@ void rotateBy(float dlat, float dlon) {
 
 
 // ---- メニュー / Wi-Fi 設定画面 ----
-enum class Mode { Globe, Menu, Portal, Connecting, Result };
+enum class Mode { Globe, Menu, Bodies, Portal, Connecting, Result };
 Mode mode = Mode::Globe;
 uint32_t result_shown_ms;
 ui::LongPressDetector long_press(kLongPressMs, kLongPressTolerancePx);
 ui::DragAxisLock drag_lock(kDragAxisDecidePx);
 
-struct Button {
-  int x, y, w, h;
-  bool hit(int px, int py) const { return px >= x && px < x + w && py >= y && py < y + h; }
-};
+using Button = ui::Rect;
+constexpr int kButtonHitMarginPx = 16;  // ボタンの枠からこの距離までのタップも受け付ける
+
+// メニュー類の画面でのタップ。指が少し滑ってもよいよう、離した時点で「押し始めた位置」を返す。
+// 画面に入る前から触れていた指 (メニューを開いた長押しなど) を離したときは反応しない。
+bool screen_touch_armed = false;
+
+bool screenTap(const m5::touch_detail_t& t, int& x, int& y) {
+  if (t.wasPressed()) screen_touch_armed = true;
+  if (!t.wasReleased() || !screen_touch_armed) return false;
+  screen_touch_armed = false;
+  x = t.base_x;
+  y = t.base_y;
+  return true;
+}
+
+// buttons のうちタップされたものの番号。なければ -1。
+int tappedButton(const m5::touch_detail_t& t, std::initializer_list<const Button*> buttons) {
+  int x, y;
+  if (!screenTap(t, x, y)) return -1;
+  Button rects[16];
+  int n = 0;
+  for (const Button* b : buttons) rects[n++] = *b;
+  return ui::hitButton(rects, n, x, y, kButtonHitMarginPx);
+}
 // 丸い画面に収まる位置に置く (中心 234, 半径 234 想定。実際の値は画面サイズから計算)。
-Button btn_wifi, btn_night, btn_close, btn_cancel;
+Button btn_wifi, btn_night, btn_body, btn_close, btn_cancel;
+Button btn_bodies[earth::kBodyCount], btn_back;
+const char* const kBodyNames[earth::kBodyCount] = {"地球", "月",   "水星",   "金星",  "火星",
+                                                   "木星", "土星", "天王星", "海王星"};
 
 void layoutButtons() {
   const int cx = screen_w / 2;
-  btn_wifi = {cx - 130, 180, 260, 56};
-  btn_night = {cx - 130, 250, 260, 56};
-  btn_close = {cx - 130, 320, 260, 56};
+  btn_wifi = {cx - 130, 150, 260, 52};
+  btn_night = {cx - 130, 210, 260, 52};
+  btn_body = {cx - 130, 270, 260, 52};
+  btn_close = {cx - 130, 330, 260, 52};
+  // 天体の選択画面: 3x3 に並べる
+  for (int i = 0; i < earth::kBodyCount; ++i) {
+    btn_bodies[i] = {cx - 196 + (i % 3) * 134, 125 + (i / 3) * 65, 124, 54};
+  }
+  btn_back = {cx - 80, 335, 160, 50};
   btn_cancel = {cx - 80, screen_h - 82, 160, 46};
 }
 
@@ -582,6 +682,7 @@ void drawButton(const Button& b, const char* label, uint16_t color) {
 }
 
 void beginScreen() {
+  screen_touch_armed = false;
   canvas.fillScreen(TFT_BLACK);
   canvas.setTextDatum(middle_center);
   canvas.setFont(&fonts::lgfxJapanGothic_24);
@@ -600,21 +701,35 @@ void showMessage(const char* line1, const char* line2 = nullptr) {
   canvas.pushSprite(0, 0);
 }
 
+constexpr uint32_t kMenuRefreshMs = 5000;
+uint32_t menu_drawn_ms = 0;
+
 void enterMenu() {
   mode = Mode::Menu;
   vel_lat = vel_lon = 0;
   beginScreen();
   const int cx = screen_w / 2;
   canvas.setFont(&fonts::lgfxJapanGothic_28);
-  canvas.drawString("メニュー", cx, 100);
+  canvas.drawString("メニュー", cx, 70);
   canvas.setFont(&fonts::lgfxJapanGothic_20);
   canvas.setTextColor(TFT_LIGHTGREY);
   wifisetup::Credentials c;
   const String status = wifisetup::load(c) ? "Wi-Fi: " + c.ssid : String("Wi-Fi: 未設定");
-  canvas.drawString(status, cx, 145);
+  canvas.drawString(status, cx, 103);
+  // 電池: 残量 (取得できなければ「不明」) と充電中かどうか
+  const int32_t level = M5.Power.getBatteryLevel();
+  String battery = "電池: " + (level >= 0 ? String(level) + "%" : String("不明"));
+  if (M5.Power.isCharging()) battery += " (充電中)";
+  canvas.setTextColor(level >= 0 && level <= 20 && !M5.Power.isCharging() ? TFT_ORANGE
+                                                                          : TFT_LIGHTGREY);
+  canvas.drawString(battery, cx, 128);
+  canvas.setTextColor(TFT_WHITE);
+  menu_drawn_ms = millis();
   canvas.setFont(&fonts::lgfxJapanGothic_24);
   drawButton(btn_wifi, "Wi-Fi 設定", 0x2A7F);   // 青
   drawButton(btn_night, show_night ? "夜表示: あり" : "夜表示: なし", show_night ? 0x2A7F : 0xC300);
+  drawButton(btn_body, (String("天体: ") + kBodyNames[static_cast<int>(current_body)]).c_str(),
+             0x2A7F);
   drawButton(btn_close, "閉じる", 0x4208);      // 灰
   canvas.pushSprite(0, 0);
 }
@@ -622,6 +737,21 @@ void enterMenu() {
 void enterGlobe() {
   mode = Mode::Globe;
   renderFrame(1);
+}
+
+void enterBodies() {
+  mode = Mode::Bodies;
+  beginScreen();
+  const int cx = screen_w / 2;
+  canvas.setFont(&fonts::lgfxJapanGothic_28);
+  canvas.drawString("天体", cx, 88);
+  canvas.setFont(&fonts::lgfxJapanGothic_24);
+  for (int i = 0; i < earth::kBodyCount; ++i) {
+    const bool cur = i == static_cast<int>(current_body);
+    drawButton(btn_bodies[i], kBodyNames[i], cur ? 0x0480 : 0x2A7F);  // 選択中は緑
+  }
+  drawButton(btn_back, "戻る", 0x4208);
+  canvas.pushSprite(0, 0);
 }
 
 void enterPortal() {
@@ -657,19 +787,54 @@ void showResult(const char* line1, const char* line2) {
 
 void loopMenu(const m5::touch_detail_t& t) {
   if (M5.BtnA.wasClicked()) return enterGlobe();
-  if (!t.wasClicked()) return;
-  if (btn_wifi.hit(t.x, t.y)) return enterPortal();
-  if (btn_night.hit(t.x, t.y)) {
-    show_night = !show_night;
-    saveSettings();
-    initLuts();
-    return enterMenu();  // ボタン表示を更新
+  // 電池の表示を定期的に更新する (指が触れている間は描き直さない)
+  if (!t.isPressed() && millis() - menu_drawn_ms > kMenuRefreshMs) {
+    const bool armed = screen_touch_armed;
+    enterMenu();
+    screen_touch_armed = armed;
   }
-  if (btn_close.hit(t.x, t.y)) return enterGlobe();
+  switch (tappedButton(t, {&btn_wifi, &btn_night, &btn_body, &btn_close})) {
+    case 0:
+      return enterPortal();
+    case 1:
+      show_night = !show_night;
+      saveSettings();
+      initLuts();
+      return enterMenu();  // ボタン表示を更新
+    case 2:
+      return enterBodies();
+    case 3:
+      return enterGlobe();
+  }
+}
+
+void loopBodies(const m5::touch_detail_t& t) {
+  if (M5.BtnA.wasClicked()) return enterMenu();
+  const int hit = tappedButton(t, {&btn_bodies[0], &btn_bodies[1], &btn_bodies[2], &btn_bodies[3],
+                                   &btn_bodies[4], &btn_bodies[5], &btn_bodies[6], &btn_bodies[7],
+                                   &btn_bodies[8], &btn_back});
+  if (hit == earth::kBodyCount) return enterMenu();
+  if (hit >= 0) {
+    const int i = hit;
+    const auto body = static_cast<earth::Body>(i);
+    if (body != current_body) {
+      showMessage("読み込み中…", kBodyNames[i]);
+      if (!loadBodyTexture(body)) {
+        loadBodyTexture(current_body);  // 失敗したら元に戻す
+        return showResult("読み込めませんでした", kBodyNames[i]);
+      }
+      current_body = body;
+      saveSettings();
+      selected_country = 0;  // 国と日時の表示は地球だけ
+      resetView();
+      updateSun();
+    }
+    return enterGlobe();
+  }
 }
 
 void loopPortal(const m5::touch_detail_t& t) {
-  if (M5.BtnA.wasClicked() || (t.wasClicked() && btn_cancel.hit(t.x, t.y))) {
+  if (M5.BtnA.wasClicked() || tappedButton(t, {&btn_cancel}) == 0) {
     wifisetup::stopPortal();
     return enterGlobe();
   }
@@ -695,7 +860,8 @@ void loopConnecting() {
 }
 
 void loopResult(const m5::touch_detail_t& t, uint32_t now) {
-  if (t.wasClicked() || now - result_shown_ms > kResultShowMs) enterGlobe();
+  int x, y;
+  if (screenTap(t, x, y) || now - result_shown_ms > kResultShowMs) enterGlobe();
 }
 
 }  // namespace
@@ -735,9 +901,10 @@ void setup() {
   layoutButtons();
   clock_band_y = (screen_h - 100) & ~1;
   loadSettings();
+  if (!isEarth() && !loadBodyTexture(current_body)) current_body = earth::Body::Earth;
   initLuts();
   startTimeSync();
-  view.setCenter(kHomeLat, kHomeLon);
+  resetView();
   updateSun();
   renderFrame(1);
   Serial.printf("[earth] ready %dx%d time=%ld\n", screen_w, screen_h, (long)time(nullptr));
@@ -757,6 +924,8 @@ void loop() {
       break;
     case Mode::Menu:
       return loopMenu(t);
+    case Mode::Bodies:
+      return loopBodies(t);
     case Mode::Portal:
       return loopPortal(t);
     case Mode::Connecting:
@@ -793,7 +962,7 @@ void loop() {
       }
       moved = true;
     }
-  } else if (t.wasClicked()) {
+  } else if (t.wasClicked() && isEarth()) {
     // 国を選んでいる間のタップは解除だけ。選んでいなければタップ地点 (付近) の国を選ぶ。
     const uint8_t id = selected_country
                            ? 0
@@ -822,7 +991,7 @@ void loop() {
   if (both && !both_pressed) {
     auto_rotate = false;
     vel_lat = vel_lon = 0;
-    view.setCenter(kHomeLat, kHomeLon);
+    resetView();
     setZoom(1);
     moved = true;
   }

@@ -6,6 +6,7 @@
 - 指でなぞって地球を回せます。拡大縮小もできます。
 - 国をタップすると、国名（日本語・英語）と国境の輪郭、その地点の現地日時（サマータイム込み）を表示します。
 - 時刻は Wi-Fi 経由の NTP で合わせ、内蔵 RTC に保存します。Wi-Fi の設定はスマートフォンから行えます。
+- 地球のほか、月と水星〜海王星にも切り替えられます。各天体でも、現在の太陽の当たり方（昼夜）を計算して表示します。
 
 ## 操作
 
@@ -16,7 +17,15 @@
 | BtnB（青）を押しながら上下ドラッグ | 拡大（上）・縮小（下）。1〜8 倍 |
 | BtnA（黄） | 自動回転のオン・オフ |
 | BtnA と BtnB を同時に押す | 初期表示（赤道上・東京の経度、等倍）に戻す |
-| 画面を 1 秒長押し | メニュー（Wi-Fi 設定、夜表示のあり・なし） |
+| 画面を 1 秒長押し | メニュー（Wi-Fi 設定、夜表示のあり・なし、天体の切り替え。電池残量も表示） |
+
+国の選択と現地日時の表示は地球だけです。
+
+### 天体の切り替え
+
+メニューの「天体」から、地球・月・水星・金星・火星・木星・土星・天王星・海王星を選べます。選んだ天体は保存され、次回の起動時も同じ天体を表示します。土星の環は描きません。
+
+天体上で太陽が真上に来る地点は、惑星の位置（JPL の近似軌道要素）と自転（IAU の回転モデル）から計算しています。JPL Horizons の値との差は、経度で 1° 以内です（`test/test_planets`）。
 
 ### Wi-Fi の設定
 
@@ -41,7 +50,7 @@
 # 1. ファームウェアを書き込む（パーティション表も書き込まれます）
 pio run -t upload
 
-# 2. 地球データをダウンロード・変換して書き込む（約 9.5MB）
+# 2. 地球・天体のデータをダウンロード・変換して書き込む（約 11MB）
 python3 tools/make_earth_data.py --flash
 ```
 
@@ -64,11 +73,12 @@ src/
   main.cpp          描画、タッチ操作、メニュー、時刻同期
   wifi_setup.*      Wi-Fi 接続情報の保存と設定用キャプティブポータル
 lib/
-  EarthCore/        太陽直下点の計算、正射図法、昼夜の合成、データ形式
+  EarthCore/        太陽直下点の計算（地球・月・惑星）、正射図法、昼夜の合成、データ形式
   UiCore/           POSIX TZ の解釈、日時の書式、長押し・ドラッグ・タップの判定
 test/               上記ライブラリのテスト（native 環境）
 tools/
-  make_earth_data.py  地球データの生成と書き込み
+  make_earth_data.py  地球・天体データの生成と書き込み
+  horizons_truth.py   test_planets の正解データを JPL Horizons から取得
 partitions.csv      flash のパーティション表（地球データ用に 12MB）
 ```
 
@@ -88,6 +98,7 @@ partitions.csv      flash のパーティション表（地球データ用に 12
 - 昼の画像: [Blue Marble: Next Generation](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/)（NASA Earth Observatory）
 - 夜の画像: [Black Marble 2016](https://science.nasa.gov/earth/earth-observatory/earth-at-night/)（NASA Earth Observatory）
 - 国境と国名: [Natural Earth](https://www.naturalearthdata.com/) 1:50m Admin 0 Countries（パブリックドメイン）
+- 月・惑星の画像: [Solar System Scope](https://www.solarsystemscope.com/textures/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。Wikimedia Commons に転載されたものを取得します
 - タイムゾーンの境界: [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder)（[ODbL](https://opendatacommons.org/licenses/odbl/)）
 - タイムゾーンのルール: [tz database](https://www.iana.org/time-zones)（パブリックドメイン）
 

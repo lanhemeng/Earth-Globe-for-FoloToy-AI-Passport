@@ -263,6 +263,23 @@ int32_t utcOffsetSeconds(const PosixTz& tz, int64_t unix_utc) {
   return dst ? tz.dst_offset_sec : tz.std_offset_sec;
 }
 
+int hitButton(const Rect* rects, int count, int px, int py, int margin) {
+  int best = -1, best_d2 = 0;
+  for (int i = 0; i < count; ++i) {
+    const Rect& r = rects[i];
+    // ボタンの矩形までの距離 (中なら 0)。margin 以内なら候補とし、最も近いものを選ぶ。
+    const int dx = px < r.x ? r.x - px : (px >= r.x + r.w ? px - (r.x + r.w - 1) : 0);
+    const int dy = py < r.y ? r.y - py : (py >= r.y + r.h ? py - (r.y + r.h - 1) : 0);
+    if (dx > margin || dy > margin) continue;
+    const int d2 = dx * dx + dy * dy;
+    if (best < 0 || d2 < best_d2) {
+      best = i;
+      best_d2 = d2;
+    }
+  }
+  return best;
+}
+
 void DragAxisLock::update(bool pressed, int dx, int dy, int& out_dx, int& out_dy) {
   out_dx = out_dy = 0;
   if (!pressed) {

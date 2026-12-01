@@ -60,6 +60,15 @@ int nearestHit(int x, int y, int radius, int step, Probe probe) {
   return best;
 }
 
+// 画面上のボタンの矩形。
+struct Rect {
+  int x, y, w, h;
+};
+
+// (px, py) が当たるボタンの番号。各ボタンを margin px 広げた範囲で判定し、
+// 複数に当たるときは中心が最も近いボタンを選ぶ。どれにも当たらなければ -1。
+int hitButton(const Rect* rects, int count, int px, int py, int margin);
+
 // 指をほぼ動かさずに一定時間押し続けたことを検出する。
 class LongPressDetector {
  public:

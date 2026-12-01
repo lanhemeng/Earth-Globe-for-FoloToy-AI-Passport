@@ -5,6 +5,7 @@
 夜: Black Marble 2016 (Earth at Night)
   画像クレジット: NASA Earth Observatory
 国境・国名: Natural Earth 1:50m Admin 0 Countries (パブリックドメイン)
+月・惑星の画像: Solar System Scope (CC BY 4.0)。Wikimedia Commons の転載から取得する。
 タイムゾーン境界: timezone-boundary-builder (ODbL)。各ゾーンの現在のルールは
   この PC の tzdata (zoneinfo) の TZif ファイル末尾の POSIX TZ 文字列から取る。
 
@@ -17,9 +18,12 @@
 import argparse
 import io
 import json
+import re
 import struct
 import subprocess
 import sys
+import time
+import urllib.error
 import urllib.request
 import zipfile
 import zoneinfo
@@ -35,6 +39,22 @@ DAY_URL = ("https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bm
            "bmng-topography-bathymetry/december/world.topo.bathy.200412.3x5400x2700.jpg")
 NIGHT_URL = ("https://assets.science.nasa.gov/content/dam/science/esd/eo/images/"
              "imagerecords/144000/144898/BlackMarble_2016_01deg.jpg")
+COMMONS = "https://upload.wikimedia.org/wikipedia/commons/"
+# lib/EarthCore/src/planets.h の Body の順 (月, 水星, ..., 海王星)。
+BODY_URLS = [
+    COMMONS + "2/26/Solarsystemscope_texture_2k_moon.jpg",
+    COMMONS + "9/92/Solarsystemscope_texture_2k_mercury.jpg",
+    COMMONS + "6/63/Solarsystemscope_texture_2k_venus_atmosphere.jpg",
+    COMMONS + "4/46/Solarsystemscope_texture_2k_mars.jpg",
+    COMMONS + "b/be/Solarsystemscope_texture_2k_jupiter.jpg",
+    COMMONS + "e/ea/Solarsystemscope_texture_2k_saturn.jpg",
+    COMMONS + "9/95/Solarsystemscope_texture_2k_uranus.jpg",
+    COMMONS + "1/1e/Solarsystemscope_texture_2k_neptune.jpg",
+]
+BODY_SIZE = (2048, 1024)
+BODY_JPEG_QUALITY = 80
+USER_AGENT = "M5StopwatchEarth-data-builder/1.0"
+
 TZ_URL = ("https://github.com/evansiroky/timezone-boundary-builder/releases/latest/download/"
           "timezones-now.geojson.zip")
 COUNTRIES_URL = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/"
@@ -55,7 +75,9 @@ PARTITION_OFFSET = 0x310000
 PARTITION_SIZE = 0xC00000
 
 MAGIC = b"EART"
-VERSION = 3
+# データ形式のバージョンはファームウェア側 (texture_format.h の kVersion) と常に一致させる。
+VERSION = int(re.search(r"kVersion\s*=\s*(\d+)",
+                        (ROOT / "lib/EarthCore/src/texture_format.h").read_text()).group(1))
 
 
 def download(url: str) -> Path:
@@ -64,7 +86,18 @@ def download(url: str) -> Path:
     if not path.exists():
         print(f"downloading {url}")
         tmp = path.with_suffix(".part")
-        urllib.request.urlretrieve(url, tmp)
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        for attempt in range(6):
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    tmp.write_bytes(r.read())
+                break
+            except urllib.error.HTTPError as e:
+                if e.code != 429 or attempt == 5:
+                    raise
+                wait = int(e.headers.get("Retry-After") or 0) or 10 * (attempt + 1)
+                print(f"  rate limited, retrying in {wait}s")
+                time.sleep(wait)
         tmp.rename(path)
     return path
 
@@ -174,6 +207,20 @@ def build_timezones() -> tuple[bytes, bytes, int]:
     return rasterize(shapes, TZMAP_SIZE), table, len(rules)
 
 
+def build_bodies() -> list[tuple[bytes, int, int]]:
+    """月・惑星の画像を、デバイスの JPEG デコーダ (TJpgDec) が読める baseline JPEG に変換する。"""
+    out = []
+    for url in BODY_URLS:
+        img = Image.open(download(url)).convert("RGB")
+        if img.size != BODY_SIZE:
+            img = img.resize(BODY_SIZE, Image.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=BODY_JPEG_QUALITY, optimize=True, progressive=False,
+                 subsampling=2)
+        out.append((buf.getvalue(), *img.size))
+    return out
+
+
 def build() -> bytes:
     Image.MAX_IMAGE_PIXELS = None
     day_src = Image.open(download(DAY_URL)).convert("RGB")
@@ -187,10 +234,20 @@ def build() -> bytes:
     cmap, names, count = build_countries()
     tzmap, tz_table, tz_count = build_timezones()
 
+    bodies = build_bodies()
+
     header = MAGIC + struct.pack("<IHHHHHHHHHHHH", VERSION, *DAY_SIZE, *NIGHT_SIZE, *CMAP_SIZE,
-                                 count, 0, *TZMAP_SIZE, tz_count, 0)
+                                 count, 0, *TZMAP_SIZE, tz_count, len(bodies))
     assert len(header) == 32
     data = (header + to_rgb565_le(day) + to_rgb565_le(night) + cmap + names + tzmap + tz_table)
+    # 天体の目次 (offset, size, w, h) と JPEG 本体
+    offset = len(data) + 12 * len(bodies)
+    table = b""
+    for jpeg, w, h in bodies:
+        table += struct.pack("<IIHH", offset, len(jpeg), w, h)
+        offset += len(jpeg)
+    data += table + b"".join(jpeg for jpeg, _, _ in bodies)
+    print("bodies:", ", ".join(f"{len(j) // 1024}KB" for j, _, _ in bodies))
     assert len(data) <= PARTITION_SIZE, "data exceeds partition size"
     return data
 

@@ -17,12 +17,13 @@ static Header makeHeader() {
   h.country_count = 3;
   h.tzmap_w = 8; h.tzmap_h = 4;
   h.tz_count = 2;
+  h.body_count = 8;
   return h;
 }
 
 static void test_header_layout() {
   TEST_ASSERT_EQUAL_UINT(32, sizeof(Header));
-  TEST_ASSERT_EQUAL_UINT32(3, kVersion);
+  TEST_ASSERT_EQUAL_UINT32(4, kVersion);
 }
 
 static void test_valid() {
@@ -47,7 +48,7 @@ static void test_offsets() {
   TEST_ASSERT_EQUAL_UINT(names, namesOffset(h));
   TEST_ASSERT_EQUAL_UINT(names + 3 * kNameRecordBytes, tzmapOffset(h));
   TEST_ASSERT_EQUAL_UINT(names + 3 * kNameRecordBytes + 8 * 4, tzRulesOffset(h));
-  TEST_ASSERT_EQUAL_UINT(names + 3 * kNameRecordBytes + 32 + 2 * kTzRuleBytes, totalSize(h));
+  TEST_ASSERT_EQUAL_UINT(names + 3 * kNameRecordBytes + 32 + 2 * kTzRuleBytes, bodyTableOffset(h));
 }
 
 static void test_name_record_offset() {
@@ -65,6 +66,14 @@ static void test_tz_rule_offset() {
   TEST_ASSERT_EQUAL_UINT(tzRulesOffset(h) + kTzRuleBytes, tzRuleOffset(h, 2));
 }
 
+static void test_body_table() {
+  Header h = makeHeader();
+  TEST_ASSERT_EQUAL_UINT(12, sizeof(BodyEntry));
+  TEST_ASSERT_EQUAL_UINT(bodyTableOffset(h) + 8 * sizeof(BodyEntry), bodyDataOffset(h));
+  h.body_count = 0;
+  TEST_ASSERT_TRUE(isValid(h));  // 地球だけのデータも可
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_header_layout);
@@ -72,5 +81,6 @@ int main() {
   RUN_TEST(test_offsets);
   RUN_TEST(test_name_record_offset);
   RUN_TEST(test_tz_rule_offset);
+  RUN_TEST(test_body_table);
   return UNITY_END();
 }
