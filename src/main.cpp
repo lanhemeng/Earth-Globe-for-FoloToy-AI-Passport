@@ -2,6 +2,7 @@
 //   ドラッグ: 回転 (慣性つき) / 上部 2 ボタン同時押し: 初期位置に戻す
 //   1 秒長押し: メニュー (Wi-Fi 設定、夜表示のあり/なし) / タップ: 国名表示と輪郭 (選択中はタップで解除) / BtnA: 自動回転 ON/OFF
 //   BtnB を押しながら上下ドラッグ: 拡大縮小 (上で拡大)
+//   左下の電源ボタン: 電源オフ
 //   メニューで天体 (地球, 月, 水星〜海王星) を切り替え。地球以外では国と日時の表示はしない
 #include <M5Unified.h>
 #include <Preferences.h>
@@ -565,6 +566,31 @@ bool pollTimeSync() {
   return false;
 }
 
+// ---- 電源ボタン ----
+// StopWatch の電源ボタンは電源 IC (M5PM1, I2C 0x6E) につながっている。M5Unified はボタンの
+// クリック割り込みで BtnPWR を作るが、この個体では単押しを取りこぼすため、ボタン状態レジスタ
+// (0x48: bit7 = 前回読んでから押された (読むと消える), bit0 = 押している) を直接読む。
+constexpr uint8_t kPm1Addr = 0x6E;
+constexpr uint8_t kPm1RegBtnStatus = 0x48;
+constexpr uint32_t kPowerButtonPollMs = 50;
+
+bool powerButtonPressed(uint32_t now) {
+  static uint32_t last_poll = 0;
+  if (M5.getBoard() != m5::board_t::board_M5StopWatch || now - last_poll < kPowerButtonPollMs) {
+    return false;
+  }
+  last_poll = now;
+  const uint8_t st = M5.In_I2C.readRegister8(kPm1Addr, kPm1RegBtnStatus, 100000);
+  return (st & 0x81) != 0;
+}
+
+// 電源を入れたときのボタン押下が残っているので、起動時に一度読んで消しておく。
+void clearPowerButton() {
+  if (M5.getBoard() == m5::board_t::board_M5StopWatch) {
+    M5.In_I2C.readRegister8(kPm1Addr, kPm1RegBtnStatus, 100000);
+  }
+}
+
 // ---- 操作 ----
 float vel_lat = 0, vel_lon = 0;  // 慣性回転の速度 (度/秒)
 bool auto_rotate = false;
@@ -899,6 +925,7 @@ void setup() {
   xTaskCreatePinnedToCore(workerLoop, "render", 8192, nullptr, 5, nullptr, 0);
 
   layoutButtons();
+  clearPowerButton();
   clock_band_y = (screen_h - 100) & ~1;
   loadSettings();
   if (!isEarth() && !loadBodyTexture(current_body)) current_body = earth::Body::Earth;
@@ -918,6 +945,14 @@ void loop() {
   const float dt = (now - last_frame_ms) / 1000.0f;
   last_frame_ms = now;
   const auto t = M5.Touch.getDetail();
+
+  // 左下の電源ボタンを押したら、どの画面でも電源を切る。
+  if (powerButtonPressed(now)) {
+    showMessage("電源を切ります");
+    delay(800);
+    M5.Display.fillScreen(TFT_BLACK);
+    M5.Power.powerOff();
+  }
 
   switch (mode) {
     case Mode::Globe:
