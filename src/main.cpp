@@ -739,9 +739,8 @@ void enterMenu() {
   canvas.drawString("メニュー", cx, 70);
   canvas.setFont(&fonts::lgfxJapanGothic_20);
   canvas.setTextColor(TFT_LIGHTGREY);
-  wifisetup::Credentials c;
-  const String status = wifisetup::load(c) ? "Wi-Fi: " + c.ssid : String("Wi-Fi: 未設定");
-  canvas.drawString(status, cx, 103);
+  // Wi-Fi は SSID を出さず、無線が動いているか (時刻同期中など) だけを示す
+  canvas.drawString(WiFi.getMode() != WIFI_OFF ? "Wi-Fi: ON" : "Wi-Fi: OFF", cx, 103);
   // 電池: 残量 (取得できなければ「不明」) と充電中かどうか
   const int32_t level = M5.Power.getBatteryLevel();
   String battery = "電池: " + (level >= 0 ? String(level) + "%" : String("不明"));
