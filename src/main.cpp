@@ -1,6 +1,6 @@
 // M5Stack StopWatch: 現在時刻の昼夜を反映した地球儀。
 //   ドラッグ: 回転 (慣性つき) / 上部 2 ボタン同時押し: 初期位置に戻す
-//   1 秒長押し: メニュー (Wi-Fi 設定、夜表示のあり/なし) / タップ: 国名表示と輪郭 (選択中はタップで解除) / BtnA: 自動回転 ON/OFF
+//   1 秒長押し: メニュー (Wi-Fi 設定、夜表示のあり/なし) / タップ: 国名表示と輪郭 (選択中はタップで解除) / BtnA: 自動回転 (OFF → 1x → 2x → 4x → 8x → OFF)
 //   BtnB を押しながら上下ドラッグ: 拡大縮小 (上で拡大)
 //   左下の電源ボタン: 電源オフ
 //   メニューで天体 (地球, 月, 水星〜海王星) を切り替え。地球以外では国と日時の表示はしない
@@ -31,7 +31,8 @@ namespace {
 // 起動時・リセット時の視点: 赤道上、東京の経度。
 constexpr float kHomeLat = 0.0f;
 constexpr float kHomeLon = 139.69f;
-constexpr float kAutoRotateDegPerSec = 6.0f;
+constexpr float kAutoRotateDegPerSec = 6.0f;  // 自動回転 1x の速さ
+constexpr int kAutoRotateMaxLevel = 4;        // 1x, 2x, 4x, 8x
 constexpr float kInertiaDecayPerSec = 0.15f;  // 1 秒後に速度が 15% まで落ちる
 constexpr float kInertiaStopDegPerSec = 1.0f;
 constexpr uint32_t kStaticRedrawMs = 60 * 1000;
@@ -593,7 +594,7 @@ void clearPowerButton() {
 
 // ---- 操作 ----
 float vel_lat = 0, vel_lon = 0;  // 慣性回転の速度 (度/秒)
-bool auto_rotate = false;
+int auto_rotate_level = 0;  // 0: 停止、n: 2^(n-1) 倍速
 
 void setZoom(float z) {
   zoom = z < 1.0f ? 1.0f : (z > kMaxZoom ? kMaxZoom : z);
@@ -1016,14 +1017,16 @@ void loop() {
   }
 
   // 上部の 2 ボタン (BtnA / BtnB) 同時押しで初期位置に戻す。押し続けても 1 回だけ。
-  // BtnA 単独押しは自動回転 ON/OFF。同時押しの後に BtnA を離したときは単独押しとみなさない。
+  // BtnA 単独押しで自動回転の速さを OFF → 1x → 2x → 4x → 8x → OFF と切り替える。同時押しの後に BtnA を離したときは単独押しとみなさない。
   static bool both_pressed = false, combo_used = false;
   const bool both = M5.BtnA.isPressed() && M5.BtnB.isPressed();
   if (both) combo_used = true;
-  if (M5.BtnA.wasClicked() && !combo_used) auto_rotate = !auto_rotate;
+  if (M5.BtnA.wasClicked() && !combo_used) {
+    auto_rotate_level = (auto_rotate_level + 1) % (kAutoRotateMaxLevel + 1);
+  }
   if (!M5.BtnA.isPressed() && !M5.BtnB.isPressed()) combo_used = false;
   if (both && !both_pressed) {
-    auto_rotate = false;
+    auto_rotate_level = 0;
     vel_lat = vel_lon = 0;
     resetView();
     setZoom(1);
@@ -1031,8 +1034,8 @@ void loop() {
   }
   both_pressed = both;
 
-  if (auto_rotate) {
-    rotateBy(0, kAutoRotateDegPerSec * dt);
+  if (auto_rotate_level > 0) {
+    rotateBy(0, kAutoRotateDegPerSec * (1 << (auto_rotate_level - 1)) * dt);
     moved = true;
   }
 
