@@ -1,108 +1,103 @@
-# M5StopwatchEarth
+# Earth Globe for FoloToy AI Passport
 
-[M5Stack StopWatch](https://docs.m5stack.com/en/core/StopWatch)（ESP32-S3、1.75 インチ丸型 AMOLED）に、現在時刻の昼夜を反映した地球を表示するファームウェアです。
+把 [M5StopwatchEarth](https://github.com/m-tkg/M5StopwatchEarth) 的地球昼夜显示移植到
+[FoloToy AI Passport](https://gitee.com/FoloToy/ai-passport)（ESP32-C3、8 MB Flash、
+240×320 ST7789P3、三个 ADC 按键）。
 
-- 太陽の位置を現在時刻から計算し、昼の地域は昼の画像、夜の地域は夜景（都市の灯り）で描きます。境目の薄明もなめらかに表示します。
-- 指でなぞって地球を回せます。拡大縮小もできます。
-- 国をタップすると、国名（日本語・英語）と国境の輪郭、その地点の現地日時（サマータイム込み）を表示します。
-- 時刻は Wi-Fi 経由の NTP で合わせ、内蔵 RTC に保存します。Wi-Fi の設定はスマートフォンから行えます。
-- 地球のほか、月と水星〜海王星にも切り替えられます。各天体でも、現在の太陽の当たり方（昼夜）を計算して表示します。
+- 按当前 UTC 时间计算太阳直射点，昼面用 Blue Marble，夜面用 Black Marble（含城市灯光），
+  晨昏线平滑过渡。
+- 三键操作：旋转地球、打开设置菜单、切换夜面。
+- 地球之外还可以切换月球与七颗行星（使用 JPL 近似轨道要素与 IAU 自转模型）。
+- Wi-Fi 配网（SoftAP + 网页表单）后通过 SNTP 校时；时间未同步时显示 `--:--`。
+- 设置（天体、夜面、亮度、Wi-Fi 凭据）保存在 NVS。
 
 ## 操作
 
-| 操作 | 動作 |
-| --- | --- |
-| ドラッグ | 地球を回す（動き始めの方向で東西または南北に固定。離すと慣性で減速） |
-| タップ | その地点の国を選択（国名・輪郭・現地日時を表示）。選択中はタップで解除 |
-| BtnB（青）を押しながら上下ドラッグ | 拡大（上）・縮小（下）。1〜8 倍 |
-| BtnA（黄） | 自動回転。押すたびに オフ → 等倍 → 2 倍 → 4 倍 → 8 倍 → オフ と切り替わる |
-| BtnA と BtnB を同時に押す | 初期表示（赤道上・東京の経度、等倍）に戻す |
-| 電源ボタン（左下） | 電源を切る |
-| 画面を 1 秒長押し | メニュー（Wi-Fi 設定、夜表示のあり・なし、天体の切り替え。電池残量も表示） |
+| 操作 | 地球页 | 菜单页 |
+| --- | --- | --- |
+| UP 短按 | 向西旋转 15° | 选中上一项 |
+| DOWN 短按 | 向东旋转 15° | 选中下一项 |
+| UP / DOWN 长按 | 向西 / 向东旋转 45° | — |
+| OK 短按 | 打开菜单 | 执行当前项 |
+| OK 长按 | 切换夜面显示 | 返回地球 |
 
-国の選択と現地日時の表示は地球だけです。
+菜单项：天体（Earth / Moon / Mercury / Venus / Mars / Jupiter / Saturn / Uranus /
+Neptune）、夜面显示、Wi-Fi 校时、亮度（25/50/75/100%）、关于。
 
-### 天体の切り替え
+Wi-Fi 配网：进入 “Wi-Fi time sync” 后设备开启热点 `EarthGlobe-XXXX`（密码
+`earth1234`）。手机连接后访问 `http://192.168.4.1`，填写家里的 Wi-Fi 名称与密码并保存，
+设备重启后连接并通过 SNTP 校时。
 
-メニューの「天体」から、地球・月・水星・金星・火星・木星・土星・天王星・海王星を選べます。選んだ天体は保存され、次回の起動時も同じ天体を表示します。土星の環は描きません。
+## 构建
 
-天体上で太陽が真上に来る地点は、惑星の位置（JPL の近似軌道要素）と自転（IAU の回転モデル）から計算しています。JPL Horizons の値との差は、経度で 1° 以内です（`test/test_planets`）。
-
-### Wi-Fi の設定
-
-1. 画面を 1 秒長押ししてメニューを開き、「Wi-Fi 設定」をタップします。
-2. 画面に QR コードが表示されます。スマートフォンで読み取ると、デバイスのアクセスポイント（`EarthGlobe-XXXX`）に接続し、設定ページが開きます。
-3. ネットワーク名（SSID）とパスワードを入力して保存すると、デバイスが接続して時刻を合わせます。
-
-接続情報はデバイス内（NVS）に保存され、以降は起動時に自動で時刻を合わせます。アクセスポイントのパスワードは設定のたびにランダムに生成されます。
-
-## 必要なもの
-
-- M5Stack StopWatch（SKU: C152）
-- [PlatformIO](https://platformio.org/)
-- Python 3 と [Pillow](https://pypi.org/project/pillow/)（地球データの生成に使います）
-- tzdata（タイムゾーンのルールを取り出します。macOS と多くの Linux には標準で入っています）
-
-## ビルドと書き込み
-
-地球の画像・国境・タイムゾーンのデータは容量とライセンスの都合でリポジトリに含めていません。初回はデータを生成して書き込みます。
+环境：ESP-IDF 5.5.3（ESP32-C3）。
 
 ```sh
-# 1. ファームウェアを書き込む（パーティション表も書き込まれます）
-pio run -t upload
-
-# 2. 地球・天体のデータをダウンロード・変換して書き込む（約 11MB）
-python3 tools/make_earth_data.py --flash
+idf.py set-target esp32c3
+idf.py build
 ```
 
-`make_earth_data.py` は次のデータをダウンロードして `.cache/` に保存し、`data/earth.bin` を生成して flash の `earth` パーティションに書き込みます。シリアルポートは自動で検出されます。明示する場合は `--port /dev/cu.usbmodemXXXX` を付けてください。
+应用镜像约 1.3 MB，分区表为：
 
-ファームウェアとデータの形式は組になっています。形式を変更したときは両方を書き込み直してください。古いデータのままでは画面に「No texture data」と表示されます。
+| 分区 | 偏移 | 大小 |
+| --- | ---: | ---: |
+| nvs | 0x9000 | 24 KB |
+| phy_init | 0xF000 | 4 KB |
+| factory (app) | 0x10000 | 4032 KB |
+| earth (data) | 0x400000 | 4 MB |
 
-### テスト
+## 纹理数据
 
-ハードウェアに依存しない部分（太陽位置、投影、タイムゾーン計算、UI の判定など）は PC 上でテストできます。
+地球与行星纹理不放进应用镜像，需要单独生成并写入 `earth` 分区：
 
 ```sh
-pio test -e native
+python tools/make_earth_data.py          # 生成 data/earth.bin（约 3.25 MB）
+python tools/make_earth_data.py --flash  # 生成并写入设备（0x400000）
 ```
 
-## 構成
+工具会下载并转换：
 
+- 昼：Blue Marble Next Generation（NASA Earth Observatory）
+- 夜：Black Marble 2016（NASA Earth Observatory）
+- 月球与行星：Solar System Scope（CC BY 4.0，Wikimedia Commons 转载）
+
+未烧录数据时应用仍可启动，并在地球页提示 `No texture data`。
+
+烧录固件与数据（增量开发）：
+
+```sh
+idf.py flash
+python tools/make_earth_data.py --flash
 ```
-src/
-  main.cpp          描画、タッチ操作、メニュー、時刻同期
-  wifi_setup.*      Wi-Fi 接続情報の保存と設定用キャプティブポータル
-lib/
-  EarthCore/        太陽直下点の計算（地球・月・惑星）、正射図法、昼夜の合成、データ形式
-  UiCore/           POSIX TZ の解釈、日時の書式、長押し・ドラッグ・タップの判定
-test/               上記ライブラリのテスト（native 環境）
-tools/
-  make_earth_data.py  地球・天体データの生成と書き込み
-  horizons_truth.py   test_planets の正解データを JPL Horizons から取得
-partitions.csv      flash のパーティション表（地球データ用に 12MB）
+
+## 测试
+
+```sh
+# 需要主机 C 编译器；Windows 上可用 MSVC / MinGW
+cc -std=c11 -Icomponents/earth_core/include \
+   tests/test_earth_core.c components/earth_core/src/earth_core.c \
+   components/earth_core/src/earth_planets.c -lm -o test_earth_core
+./test_earth_core
 ```
 
-描画は、画面の各ピクセルに対応する緯度経度をあらかじめ表にしておき、横方向の回転は表の値に中心経度を足すだけで済ませています。ESP32-S3 の 2 コアで行を分担して描画します。
+`tools/validate.sh --static` 会运行仓库检查与全部主机测试，`--firmware` 构建并校验合并镜像。
 
-## 制限事項
+## 与 M5StopwatchEarth 的差异
 
-- この個体のタッチコントローラ（CST820）は 1 点しか検出できないため、2 本指の操作には対応していません。
-- 国境の解像度は約 0.18°（約 20km）です。ごく小さな国は選択しにくいことがあります。
-- 8 倍に拡大すると、画像の粗さが目立ちます。
-- 各国のサマータイム制度が変わった場合は、tzdata を更新したうえでデータを生成し直してください。
+- 屏幕从 466×466 AMOLED 变为 240×320 ST7789P3；地球绘制到 240×240 的 LVGL canvas。
+- 移除触摸操作：没有国家点选、国界轮廓、时区查询和双指缩放。
+- 纹理降采样：昼 1024×512、夜 512×256、行星 512×256，总数据约 3.25 MB 以适配 8 MB Flash。
+- 无 PSRAM：纹理通过 Flash mmap 读取，帧缓冲使用内部 RAM。
+- 无电池 RTC：断电后需要重新 SNTP 校时。
+- 不启用 BLE、音频和深度睡眠。
+- 未实现自动旋转与惯性；旋转为按键步进。
 
-## データの出典とライセンス
+原 M5Stack 工程完整保留在 `legacy/`，便于对照。
 
-このリポジトリのソースコードは [MIT License](LICENSE) です。`tools/make_earth_data.py` がダウンロードする次のデータは、それぞれの条件に従います。生成した `data/earth.bin` を配布する場合は、各データの出典表示などの条件を守ってください。
+## 数据来源与许可
 
-- 昼の画像: [Blue Marble: Next Generation](https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/)（NASA Earth Observatory）
-- 夜の画像: [Black Marble 2016](https://science.nasa.gov/earth/earth-observatory/earth-at-night/)（NASA Earth Observatory）
-- 国境と国名: [Natural Earth](https://www.naturalearthdata.com/) 1:50m Admin 0 Countries（パブリックドメイン）
-- 月・惑星の画像: [Solar System Scope](https://www.solarsystemscope.com/textures/)（[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)）。Wikimedia Commons に転載されたものを取得します
-- タイムゾーンの境界: [timezone-boundary-builder](https://github.com/evansiroky/timezone-boundary-builder)（[ODbL](https://opendatacommons.org/licenses/odbl/)）
-- タイムゾーンのルール: [tz database](https://www.iana.org/time-zones)（パブリックドメイン）
+源代码遵循 [MIT License](LICENSE)。纹理数据遵循各自来源的许可：
 
-画像クレジット: NASA Earth Observatory
-
-ファームウェアは [M5Unified](https://github.com/m5stack/M5Unified) と [M5GFX](https://github.com/m5stack/M5GFX)（いずれも MIT License）を使用しています。画面の日本語表示には M5GFX に含まれる IPA フォント由来のフォントを使用しています。
+- 昼/夜图像：NASA Earth Observatory（Blue Marble Next Generation、Black Marble 2016）
+- 月球与行星：Solar System Scope，CC BY 4.0
+- 固件使用 ESP-IDF 与 [LVGL](https://lvgl.io/)（均为 MIT License）。

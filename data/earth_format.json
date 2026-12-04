@@ -1,0 +1,63 @@
+{
+  "file": "earth.bin",
+  "size": 3407936,
+  "sha256": "6e7670762cb4aa7596d5479560f5e5045444de00e950b6c86eb04901f2dd148c",
+  "little_endian": true,
+  "magic": "EART",
+  "version": 5,
+  "pixel_format": "RGB565_LE",
+  "bytes_per_pixel": 2,
+  "projection": {
+    "type": "equirectangular",
+    "u_zero_longitude_deg": -180,
+    "u_one_longitude_deg": 180,
+    "v_zero": "north_pole",
+    "v_one": "south_pole"
+  },
+  "flash_placement": {
+    "partition_name": "earth",
+    "partition_type": 1,
+    "partition_subtype": 64,
+    "offset": 4194304,
+    "partition_size": 4194304
+  },
+  "header": {
+    "size": 32,
+    "fields": [
+      { "name": "magic", "type": "char[4]", "value": "EART" },
+      { "name": "version", "type": "uint32", "value": 5 },
+      { "name": "day_w", "type": "uint16", "value": 1024 },
+      { "name": "day_h", "type": "uint16", "value": 512 },
+      { "name": "night_w", "type": "uint16", "value": 512 },
+      { "name": "night_h", "type": "uint16", "value": 256 },
+      { "name": "body_w", "type": "uint16", "value": 512 },
+      { "name": "body_h", "type": "uint16", "value": 256 },
+      { "name": "body_count", "type": "uint16", "value": 8 },
+      { "name": "reserved", "type": "uint16", "value": 0 },
+      { "name": "body_table_offset", "type": "uint32", "value": 1310752 },
+      { "name": "body_data_offset", "type": "uint32", "value": 1310784 }
+    ]
+  },
+  "layout": [
+    { "offset": 0, "size": 32, "format": "header", "description": "earth_format_header_t" },
+    { "offset": 32, "size": 1048576, "format": "RGB565", "width": 1024, "height": 512, "description": "day texture" },
+    { "offset": 1048608, "size": 262144, "format": "RGB565", "width": 512, "height": 256, "description": "night texture" },
+    { "offset": 1310752, "size": 32, "format": "uint32[8]", "description": "body texture offsets" },
+    { "offset": 1310784, "size": 2097152, "format": "RGB565", "width": 512, "height": 256, "count": 8, "description": "body textures" }
+  ],
+  "bodies": [
+    { "index": 0, "name": "Moon", "offset": 1310784 },
+    { "index": 1, "name": "Mercury", "offset": 1572928 },
+    { "index": 2, "name": "Venus", "offset": 1835072 },
+    { "index": 3, "name": "Mars", "offset": 2097216 },
+    { "index": 4, "name": "Jupiter", "offset": 2359360 },
+    { "index": 5, "name": "Saturn", "offset": 2621504 },
+    { "index": 6, "name": "Uranus", "offset": 2883648 },
+    { "index": 7, "name": "Neptune", "offset": 3145792 }
+  ],
+  "sources": {
+    "day": "NASA Earth Observatory, Blue Marble Next Generation",
+    "night": "NASA Earth Observatory, Black Marble 2016",
+    "bodies": "Solar System Scope, CC BY 4.0"
+  }
+}
