@@ -13,6 +13,8 @@
 - 配网保存的 Wi-Fi 会被记住，开机后自动连接；地球页顶部显示 Wi-Fi 连接状态。
 - 设置（天体、夜面、自动旋转、亮度、Wi-Fi 凭据）保存在 NVS。
 
+![alt text](image.png)![alt text](image-1.png)![alt text](image-2.png)
+
 ## 操作
 
 | 操作 | 地球页 | 菜单页 |
