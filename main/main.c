@@ -12,6 +12,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
+#include "wifi_portal.h"
 
 static const char *TAG = "app";
 
@@ -80,7 +81,8 @@ void app_main(void)
         ESP_LOGE(TAG, "Input queue create failed");
         return;
     }
-    if (xTaskCreate(input_task, "app_input", 4096, NULL, 5, NULL) != pdPASS) {
+    // 按键任务也会启动/停止 Wi-Fi 配网，栈需要容纳 Wi-Fi 驱动初始化调用。
+    if (xTaskCreate(input_task, "app_input", 6144, NULL, 5, NULL) != pdPASS) {
         ESP_LOGE(TAG, "Input task create failed");
         return;
     }
@@ -99,6 +101,12 @@ void app_main(void)
     const esp_err_t btn_err = bsp_button_init(on_key, NULL);
     if (btn_err != ESP_OK) {
         ESP_LOGE(TAG, "Button init failed: %s", esp_err_to_name(btn_err));
+    }
+
+    // 已保存过 Wi-Fi 时开机自动连接（无凭据则不启动射频）。
+    const esp_err_t wifi_err = wifi_portal_autoconnect_start();
+    if (wifi_err != ESP_OK) {
+        ESP_LOGW(TAG, "Wi-Fi auto connect failed: %s", esp_err_to_name(wifi_err));
     }
 
     ESP_LOGI(TAG, "Ready");

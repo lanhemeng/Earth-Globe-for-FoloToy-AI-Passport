@@ -14,7 +14,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "rotate_speed.h"
 #include "wifi_portal.h"
+#include "wifi_status.h"
 
 static const char *TAG = "app_ui";
 
@@ -22,6 +24,11 @@ static const char *TAG = "app_ui";
 #define SCREEN_H 320
 #define GLOBE_SIZE 240
 #define GLOBE_Y 44
+
+// 菜单行布局：6 项在 240x320 上仍不压住底部提示行。
+#define MENU_TOP 56
+#define MENU_ROW_H 33
+#define MENU_ROW_GAP 39
 
 typedef enum {
     PAGE_EARTH = 0,
@@ -33,6 +40,7 @@ typedef enum {
 typedef enum {
     MENU_BODY = 0,
     MENU_NIGHT,
+    MENU_ROTATE,
     MENU_WIFI,
     MENU_BRIGHT,
     MENU_ABOUT,
@@ -50,17 +58,26 @@ static lv_obj_t *s_hint;
 static lv_obj_t *s_menu_rows[MENU_COUNT];
 static lv_obj_t *s_menu_labels[MENU_COUNT];
 static lv_obj_t *s_wifi_label;
+static lv_obj_t *s_wifi_dot;
+static lv_obj_t *s_wifi_text;
+static wifi_link_t s_wifi_link = WIFI_LINK_OFF;
+static bool s_wifi_link_valid;
 static lv_timer_t *s_tick;
-static page_t s_page;
+static volatile page_t s_page;
 static int s_menu_index;
 static int64_t s_last_render;
 static bool s_dirty;
 static bool s_wifi_pending_start;
 static bool s_wifi_pending_stop;
 static volatile int s_battery_cached = -1;
+static volatile uint8_t s_rotate_level;   // 与 s_settings.rotate 同步，供旋转任务读取
+static volatile bool s_key_busy;          // 有按键正在等待 / 处理，旋转任务让出锁
+static int64_t s_rotate_last_us;
+static uint32_t s_rotate_frames;
+static uint32_t s_rotate_us_sum;
 
 static const char *const MENU_TITLES[MENU_COUNT] = {
-    "Body", "Night side", "Wi-Fi time sync", "Brightness", "About",
+    "Body", "Night side", "Auto rotate", "Wi-Fi time sync", "Brightness", "About",
 };
 
 static const uint8_t BRIGHTNESS_STEPS[] = { 25, 50, 75, 100 };
@@ -85,6 +102,9 @@ static void delete_screen(void)
     s_battery = NULL;
     s_hint = NULL;
     s_wifi_label = NULL;
+    s_wifi_dot = NULL;
+    s_wifi_text = NULL;
+    s_wifi_link_valid = false;
     for (int i = 0; i < MENU_COUNT; ++i) {
         s_menu_rows[i] = NULL;
         s_menu_labels[i] = NULL;
@@ -104,9 +124,55 @@ static void render_now(void)
     if (!earth_data_ready(&s_data) || s_view == NULL) return;
     int64_t utc = 0;
     if (!app_time_now(&utc)) utc = app_time_utc();
+    const int64_t start_us = esp_timer_get_time();
     earth_view_render(s_view, utc);
+    ESP_LOGI(TAG, "Render %u ms", (unsigned)((esp_timer_get_time() - start_us) / 1000));
     s_last_render = utc;
     s_dirty = false;
+}
+
+static void update_wifi_indicator(void)
+{
+    if (s_wifi_dot == NULL || s_wifi_text == NULL) {
+        s_wifi_link_valid = false;
+        return;
+    }
+    const wifi_link_t link = wifi_link_classify(wifi_portal_has_credentials(),
+                                               wifi_portal_connected(),
+                                               wifi_portal_portal_active(),
+                                               wifi_portal_failures());
+    if (s_wifi_link_valid && link == s_wifi_link) return;
+
+    const wifi_link_style_t style = wifi_link_style(link);
+    s_wifi_link = link;
+    s_wifi_link_valid = true;
+    lv_label_set_text(s_wifi_text, style.text);
+    lv_obj_set_style_text_color(s_wifi_text, lv_color_hex(style.color), 0);
+    lv_obj_set_style_bg_color(s_wifi_dot, lv_color_hex(style.color), 0);
+    // 文字宽度变化后立即重排，保证彩点与文字紧贴、右对齐。
+    lv_obj_update_layout(lv_obj_get_parent(s_wifi_text));
+}
+
+static void create_wifi_indicator(lv_obj_t *parent)
+{
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(box, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(box, 5, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    s_wifi_dot = lv_obj_create(box);
+    lv_obj_remove_style_all(s_wifi_dot);
+    lv_obj_set_size(s_wifi_dot, 7, 7);
+    lv_obj_set_style_radius(s_wifi_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_opa(s_wifi_dot, LV_OPA_COVER, 0);
+    lv_obj_clear_flag(s_wifi_dot, LV_OBJ_FLAG_SCROLLABLE);
+
+    s_wifi_text = make_label(box, &lv_font_montserrat_14, 0x556A8C);
+    lv_obj_align(box, LV_ALIGN_TOP_RIGHT, -8, 24);
+    update_wifi_indicator();
 }
 
 static void update_status_lines(void)
@@ -125,6 +191,8 @@ static void update_status_lines(void)
             lv_label_set_text(s_battery, "--");
         }
     }
+
+    update_wifi_indicator();
 }
 
 // I2C 读取可能阻塞，放到独立任务中，避免占用 LVGL 任务。
@@ -147,10 +215,62 @@ static void tick_cb(lv_timer_t *timer)
             if (s_dirty || utc - s_last_render >= 60) render_now();
         }
     } else if (s_page == PAGE_WIFI && s_wifi_label != NULL) {
+        const char *saved = wifi_portal_saved_ssid();
         lv_label_set_text_fmt(s_wifi_label,
-                              "AP: %s\nPASS: %s\nURL: http://192.168.4.1\n\n%s",
+                              "AP: %s\nPASS: %s\nURL: http://192.168.4.1\n\n"
+                              "Saved: %s\n%s",
                               wifi_portal_ap_ssid(), wifi_portal_ap_password(),
+                              saved[0] != '\0' ? saved : "(none)",
                               wifi_portal_status_text());
+    }
+}
+
+// 自动旋转：独立任务按实际间隔推进经度并重绘，避免长时间占用 LVGL 任务。
+// 每帧都持有 LVGL 锁，因此按键到来时（s_key_busy）主动让出一帧。
+static void rotation_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+
+        const uint8_t level = s_rotate_level;
+        if (level == 0 || s_key_busy || s_page != PAGE_EARTH) {
+            s_rotate_last_us = 0;
+            continue;
+        }
+        if (!bsp_lvgl_lock(50)) {
+            s_rotate_last_us = 0;
+            continue;
+        }
+
+        if (s_page == PAGE_EARTH && s_view != NULL && level == s_rotate_level) {
+            const int64_t now_us = esp_timer_get_time();
+            const int64_t prev_us = s_rotate_last_us;
+            s_rotate_last_us = now_us;
+            float dt = prev_us != 0 ? (float)(now_us - prev_us) / 1000000.0f : 0.0f;
+            if (dt > 2.0f) dt = 2.0f;
+
+            if (dt > 0.0f) {
+                earth_view_rotate(s_view, rotate_deg_per_sec(level) * dt);
+                const int64_t render_start = esp_timer_get_time();
+                // 旋转也使用完整画质，避免采样降级造成的模糊；代价是帧率较低。
+                earth_view_render(s_view, app_time_utc());
+                s_rotate_us_sum += (uint32_t)(esp_timer_get_time() - render_start);
+                s_last_render = app_time_utc();
+                s_dirty = false;
+
+                s_rotate_frames++;
+                if ((s_rotate_frames % 30) == 0) {
+                    ESP_LOGI(TAG, "Auto-rotate %s: %u ms/frame", rotate_level_label(level),
+                             (unsigned)(s_rotate_us_sum / 30 / 1000));
+                    s_rotate_us_sum = 0;
+                }
+            }
+        } else {
+            s_rotate_last_us = 0;
+        }
+
+        bsp_lvgl_unlock();
     }
 }
 
@@ -169,7 +289,10 @@ static void show_earth(void)
     lv_obj_set_pos(s_date, 8, 24);
 
     s_battery = make_label(s_screen, &lv_font_montserrat_14, 0x7FD1A8);
-    lv_obj_align(s_battery, LV_ALIGN_TOP_RIGHT, -8, 8);
+    lv_obj_align(s_battery, LV_ALIGN_TOP_RIGHT, -8, 6);
+
+    // 顶部 Wi-Fi 连接状态：彩点 + 文字，位于日期右侧。
+    create_wifi_indicator(s_screen);
 
     if (earth_data_ready(&s_data)) {
         earth_view_config_t cfg = {
@@ -228,6 +351,8 @@ static void refresh_menu(void)
     lv_label_set_text(s_menu_labels[MENU_BODY], text);
     snprintf(text, sizeof(text), "Night side  %s", s_settings.show_night ? "ON" : "OFF");
     lv_label_set_text(s_menu_labels[MENU_NIGHT], text);
+    snprintf(text, sizeof(text), "Auto rotate  %s", rotate_level_label(s_settings.rotate));
+    lv_label_set_text(s_menu_labels[MENU_ROTATE], text);
     lv_label_set_text(s_menu_labels[MENU_WIFI], "Wi-Fi time sync");
     snprintf(text, sizeof(text), "Brightness  %u%%", (unsigned)s_settings.brightness);
     lv_label_set_text(s_menu_labels[MENU_BRIGHT], text);
@@ -255,8 +380,8 @@ static void show_menu(void)
 
     for (int i = 0; i < MENU_COUNT; ++i) {
         lv_obj_t *row = lv_obj_create(s_screen);
-        lv_obj_set_size(row, SCREEN_W - 24, 38);
-        lv_obj_set_pos(row, 12, 66 + i * 44);
+        lv_obj_set_size(row, SCREEN_W - 24, MENU_ROW_H);
+        lv_obj_set_pos(row, 12, MENU_TOP + i * MENU_ROW_GAP);
         lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_radius(row, 8, 0);
         lv_obj_set_style_border_width(row, 1, 0);
@@ -357,6 +482,20 @@ static void activate_menu_item(void)
         s_dirty = true;
         refresh_menu();
         break;
+    case MENU_ROTATE: {
+        const uint8_t next = (uint8_t)((s_settings.rotate + 1) % (ROTATE_LEVEL_MAX + 1));
+        s_settings.rotate = next;
+        s_rotate_level = next;
+        s_rotate_last_us = 0;
+        app_settings_save(&s_settings);
+        // 停止时补一次完整画质渲染，避免画面停留在低采样帧。
+        if (next == 0 && s_view != NULL) {
+            s_dirty = true;
+            render_now();
+        }
+        refresh_menu();
+        break;
+    }
     case MENU_WIFI:
         show_wifi();
         break;
@@ -448,6 +587,7 @@ esp_err_t app_ui_init(void)
     }
 
     bsp_display_backlight(s_settings.brightness);
+    s_rotate_level = s_settings.rotate;
     s_page = PAGE_EARTH;
     show_earth();
 
@@ -457,19 +597,32 @@ esp_err_t app_ui_init(void)
     if (xTaskCreate(battery_task, "battery", 2048, NULL, 3, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Battery task create failed");
     }
+    if (xTaskCreate(rotation_task, "rotate", 4096, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "Rotation task create failed");
+    }
     return ESP_OK;
 }
 
 void app_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t event)
 {
-    if (!bsp_lvgl_lock(300)) return;
+    // 让自动旋转任务在按键处理期间停止抢 LVGL 锁。
+    s_key_busy = true;
+    // 旋转帧为完整画质渲染，可能占用 LVGL 锁数百毫秒以上。
+    if (!bsp_lvgl_lock(2000)) {
+        s_key_busy = false;
+        return;
+    }
     handle_key_locked(btn, event);
     bsp_lvgl_unlock();
 
     if (s_wifi_pending_start) {
         s_wifi_pending_start = false;
-        esp_err_t err = wifi_portal_start();
+        const esp_err_t err = wifi_portal_start();
         if (err != ESP_OK) ESP_LOGE(TAG, "Wi-Fi start failed: %s", esp_err_to_name(err));
+        if (bsp_lvgl_lock(500)) {
+            update_wifi_indicator();
+            bsp_lvgl_unlock();
+        }
     }
 
     if (s_wifi_pending_stop) {
@@ -480,4 +633,6 @@ void app_ui_handle_key(bsp_btn_t btn, bsp_btn_ev_t event)
             bsp_lvgl_unlock();
         }
     }
+
+    s_key_busy = false;
 }
